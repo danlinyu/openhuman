@@ -277,7 +277,18 @@ impl AccessibilityEngine {
         let mut state = self.inner.lock().await;
         state.permissions = detect_permissions();
 
-        let context = foreground_context();
+        // Keep the read-only status endpoint cheap and non-invasive until a
+        // capture session is actually active. `foreground_context()` shells out
+        // to System Events on macOS; on a fresh install that can block behind
+        // TCC / Automation permission UI, which in turn stalls first-run
+        // bootstrap because `app_state_snapshot` includes this status. Only
+        // inspect the foreground app once an active session needs it.
+        let should_collect_foreground_context = state.session.is_some();
+        let context = if should_collect_foreground_context {
+            foreground_context()
+        } else {
+            None
+        };
         let foreground_context = context.as_ref().map(|ctx| AppContextInfo {
             app_name: ctx.app_name.clone(),
             window_title: ctx.window_title.clone(),
@@ -286,10 +297,14 @@ impl AccessibilityEngine {
             bounds_width: ctx.bounds.map(|b| b.width),
             bounds_height: ctx.bounds.map(|b| b.height),
         });
-        let blocked = context
-            .as_ref()
-            .map(|ctx| !self.should_capture_context(ctx, &state.config))
-            .unwrap_or(false);
+        let blocked = if should_collect_foreground_context {
+            context
+                .as_ref()
+                .map(|ctx| !self.should_capture_context(ctx, &state.config))
+                .unwrap_or(false)
+        } else {
+            false
+        };
 
         let now = now_ms();
         let session = match &state.session {
